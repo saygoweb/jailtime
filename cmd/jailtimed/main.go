@@ -6,8 +6,10 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"runtime/pprof"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/sgw/jailtime/internal/config"
 	"github.com/sgw/jailtime/internal/control"
@@ -84,6 +86,8 @@ func run(configPath string) error {
 		return fmt.Errorf("creating engine manager: %w", err)
 	}
 
+	mgr.OnStall = exitOnStall
+
 	adapter := &JailControllerAdapter{m: mgr}
 	srv := control.NewServer(cfg.Control.Socket, adapter)
 
@@ -107,6 +111,9 @@ func run(configPath string) error {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		// Without the engine nothing is watched, so stop the control server too
+		// and let the process exit.
+		defer cancel()
 		if err := mgr.Run(ctx); err != nil && err != context.Canceled {
 			errCh <- fmt.Errorf("engine: %w", err)
 		}
@@ -131,6 +138,24 @@ func run(configPath string) error {
 		}
 	}
 	return nil
+}
+
+// exitOnStall reports a stuck watch loop and exits non-zero so that systemd
+// (Restart=on-failure) restarts the daemon. on_stop actions are not run, which
+// keeps existing firewall rules in place during the restart.
+func exitOnStall() {
+	// Report from another goroutine: if logging is what is stuck, still exit.
+	reported := make(chan struct{})
+	go func() {
+		defer close(reported)
+		slog.Error("log watcher is stuck and no jail is processing logs; exiting so the service manager can restart jailtimed")
+		_ = pprof.Lookup("goroutine").WriteTo(os.Stderr, 2)
+	}()
+	select {
+	case <-reported:
+	case <-time.After(5 * time.Second):
+	}
+	os.Exit(1)
 }
 
 // JailControllerAdapter wraps *engine.Manager and implements control.JailController.

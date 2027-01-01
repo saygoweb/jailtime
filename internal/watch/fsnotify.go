@@ -28,13 +28,16 @@ type FsnotifyBackend struct {
 	mu            sync.RWMutex
 	drainInterval time.Duration
 	specs         []WatchSpec
+	heartbeat     *Heartbeat
 }
 
 func NewFsnotifyBackend(drainInterval time.Duration) *FsnotifyBackend {
-	return &FsnotifyBackend{drainInterval: drainInterval}
+	return &FsnotifyBackend{drainInterval: drainInterval, heartbeat: newHeartbeat()}
 }
 
 func (b *FsnotifyBackend) Name() string { return "fsnotify" }
+
+func (b *FsnotifyBackend) Heartbeat() *Heartbeat { return b.heartbeat }
 
 // SetInterval updates the drain interval. The change takes effect when the
 // next drain timer is armed.
@@ -70,7 +73,9 @@ func (b *FsnotifyBackend) Start(ctx context.Context, specs []WatchSpec, drain Dr
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		slog.Info("fsnotify unavailable, falling back to poll", "error", err)
-		return NewPollBackend(b.getDrainInterval()).Start(ctx, b.getSpecs(), drain)
+		poll := NewPollBackend(b.getDrainInterval())
+		poll.heartbeat = b.heartbeat
+		return poll.Start(ctx, b.getSpecs(), drain)
 	}
 	defer watcher.Close()
 	slog.Info("fsnotify backend started")
@@ -333,8 +338,14 @@ func (b *FsnotifyBackend) Start(ctx context.Context, specs []WatchSpec, drain Dr
 	rotationScanTicker := time.NewTicker(scanInterval)
 	defer rotationScanTicker.Stop()
 
+	heartbeatTicker := time.NewTicker(b.heartbeat.interval)
+	defer heartbeatTicker.Stop()
+
 	for {
+		b.heartbeat.Beat()
 		select {
+		case <-heartbeatTicker.C: // wakes an idle loop so that it beats
+
 		case <-ctx.Done():
 			for _, ft := range tailers {
 				ft.Close()
