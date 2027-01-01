@@ -2,6 +2,7 @@ package watch
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"path/filepath"
 	"sync"
@@ -73,6 +74,9 @@ func (b *FsnotifyBackend) Start(ctx context.Context, specs []WatchSpec, drain Dr
 	}
 	defer watcher.Close()
 	slog.Info("fsnotify backend started")
+
+	overflow := make(chan struct{}, 1)
+	go receiveWatcherErrors(watcher.Errors, overflow)
 
 	tailers := make(map[string]*FileTailer)
 	pathToJails := make(map[string][]string) // tail-mode paths
@@ -410,9 +414,35 @@ func (b *FsnotifyBackend) Start(ctx context.Context, specs []WatchSpec, drain Dr
 				}
 			}
 
-		case _, ok := <-watcher.Errors:
-			if !ok {
-				return nil
+		case <-overflow:
+			// Events were lost, so any tracked file may have changed. Mark them
+			// all dirty; the drain also checks each tailed file for rotation.
+			for p := range tailers {
+				dirty[p] = struct{}{}
+			}
+			for p := range staticPathToJails {
+				staticDirty[p] = struct{}{}
+			}
+			if len(dirty) > 0 || len(staticDirty) > 0 {
+				armDrainTimer()
+			}
+		}
+	}
+}
+
+// receiveWatcherErrors logs watcher errors until errs is closed, and signals
+// overflow when the event queue overflowed.
+//
+// It must run in its own goroutine and never call into the watcher: fsnotify
+// can send an error while holding the mutex that Add and Remove need, so a
+// goroutine that both receives errors and calls Add can deadlock.
+func receiveWatcherErrors(errs <-chan error, overflow chan<- struct{}) {
+	for err := range errs {
+		slog.Warn("fsnotify watcher error", "error", err)
+		if errors.Is(err, fsnotify.ErrEventOverflow) {
+			select {
+			case overflow <- struct{}{}:
+			default: // a re-check is already pending
 			}
 		}
 	}
