@@ -411,6 +411,14 @@ func (jr *JailRuntime) ConfigTest(filePath string, limit int, returnMatching boo
 	return totalLines, matchingLines, matches, nil
 }
 
+// maxHandleTime returns how long HandleEvent may block on actions. Only
+// on_remove actions run synchronously; the rest run in the background.
+func (jr *JailRuntime) maxHandleTime() time.Duration {
+	jr.mu.RLock()
+	defer jr.mu.RUnlock()
+	return time.Duration(len(jr.onRemoveTmpls)) * jr.cfg.ActionTimeout.Duration
+}
+
 // HandleEvent processes a watch.Event through the filter/hit pipeline.
 func (jr *JailRuntime) HandleEvent(ctx context.Context, evt watch.Event) error {
 	// Snapshot mutable config state under the read lock so a concurrent

@@ -16,13 +16,17 @@ type PollBackend struct {
 	mu       sync.RWMutex
 	interval time.Duration
 	specs    []WatchSpec
+
+	heartbeat *Heartbeat
 }
 
 func NewPollBackend(interval time.Duration) *PollBackend {
-	return &PollBackend{interval: interval}
+	return &PollBackend{interval: interval, heartbeat: newHeartbeat()}
 }
 
 func (b *PollBackend) Name() string { return "poll" }
+
+func (b *PollBackend) Heartbeat() *Heartbeat { return b.heartbeat }
 
 // SetInterval updates the poll interval. The change takes effect on the next
 // ticker reset inside Start.
@@ -93,8 +97,13 @@ func (b *PollBackend) Start(ctx context.Context, specs []WatchSpec, drain DrainF
 	ticker := time.NewTicker(currentInterval)
 	defer ticker.Stop()
 
+	heartbeatTicker := time.NewTicker(b.heartbeat.interval)
+	defer heartbeatTicker.Stop()
+
 	for {
+		b.heartbeat.Beat()
 		select {
+		case <-heartbeatTicker.C: // the poll interval may be very long
 		case <-ctx.Done():
 			for _, ft := range tailers {
 				ft.Close()

@@ -66,6 +66,9 @@ type Backend interface {
 	// SetInterval updates the drain/poll interval at runtime. The change takes
 	// effect on the next tick or drain-timer arm.
 	SetInterval(d time.Duration)
+	// Heartbeat returns the heartbeat that the running loop beats on every
+	// pass, including when idle.
+	Heartbeat() *Heartbeat
 }
 
 // debugRateLimiter allows at most maxPerSec log entries per second.

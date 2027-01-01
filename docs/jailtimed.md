@@ -432,6 +432,16 @@ sudo systemctl status jailtimed
 journalctl -u jailtimed -f
 ```
 
+If the log watcher makes no progress for 5 minutes (plus the time allowed for
+running `on_remove` actions), jailtimed logs an error with a goroutine dump and
+exits with status 1. It also exits with status 1 if the engine fails, for example
+because an `on_start` action failed. The unit's `Restart=on-failure` then restarts
+it; keep that setting, or an equivalent, if you use your own unit.
+
+`on_stop` actions do not run when exiting because of a stuck watcher, so
+`on_start` actions must cope with rules and sets that already exist. Lines written
+while the watcher was stuck are skipped when `read_from_end` is `true`.
+
 The unit file runs jailtimed as root (required for iptables/nft/ipset operations).
 It keeps `ProtectSystem=strict` enabled while allowing writes only to the
 systemd-managed directories `/var/cache/whois_cache` and `/var/log/intrusion`,

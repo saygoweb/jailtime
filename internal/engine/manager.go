@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -11,6 +12,13 @@ import (
 	"github.com/sgw/jailtime/internal/action"
 	"github.com/sgw/jailtime/internal/config"
 	"github.com/sgw/jailtime/internal/watch"
+)
+
+const (
+	// stallLimit is how long the watch loop may make no progress before it is
+	// considered stuck, in addition to the time allowed for running actions.
+	stallLimit = 5 * time.Minute
+	stallCheck = 30 * time.Second
 )
 
 // Manager runs all jail runtimes and the watch backend.
@@ -25,6 +33,13 @@ type Manager struct {
 	targetLatency   time.Duration
 	currentInterval time.Duration
 	lastDrainAt     time.Time
+
+	// OnStall, if set before Run, is called once if the watch loop gets stuck.
+	// A stuck loop cannot be cancelled, so Run may never return: the callback is
+	// expected to exit the process.
+	OnStall    func()
+	stallCheck time.Duration
+	stallLimit time.Duration
 }
 
 func NewManager(cfg *config.Config, configPath string) (*Manager, error) {
@@ -68,6 +83,8 @@ func NewManager(cfg *config.Config, configPath string) (*Manager, error) {
 		perf:            NewPerfMetrics(targetLatency, perfWindow, "jailtimed.service"),
 		targetLatency:   targetLatency,
 		currentInterval: targetLatency,
+		stallCheck:      stallCheck,
+		stallLimit:      stallLimit,
 	}
 	m.injectIgnoreSets()
 	return m, nil
@@ -113,7 +130,21 @@ func (m *Manager) Run(ctx context.Context) error {
 	specs := m.buildAllSpecs()
 	m.mu.RUnlock()
 
+	watchCtx, stopWatchdog := context.WithCancel(ctx)
+	defer stopWatchdog()
+	if m.OnStall != nil {
+		go func() {
+			if m.backend.Heartbeat().WaitStalled(watchCtx, m.stallCheck, m.stallLimit) {
+				m.OnStall()
+			}
+		}()
+	}
+
 	err := m.backend.Start(ctx, specs, m.processDrain)
+	stopWatchdog() // on_stop actions below are not part of the watch loop
+	if err == nil && ctx.Err() == nil {
+		err = errors.New("stopped unexpectedly")
+	}
 
 	stopCtx := context.Background()
 	m.mu.RLock()
@@ -209,6 +240,8 @@ func (m *Manager) processBatch(ctx context.Context, lines []watch.RawLine) {
 				Time:     line.EnqueueAt,
 				Kind:     line.Kind,
 			}
+			// A large batch is progress, not a stall.
+			m.backend.Heartbeat().BeatFor(jr.maxHandleTime())
 			if err := jr.HandleEvent(ctx, evt); err != nil {
 				slog.Warn("event processing error", "jail", jailName, "error", err)
 			}

@@ -17,6 +17,7 @@ func TestJailtimedServiceAllowsRequiredWritableDirectories(t *testing.T) {
 
 	content := string(data)
 	requiredDirectives := []string{
+		"Restart=on-failure", // jailtimed exits when its watcher is stuck
 		"ProtectSystem=strict",
 		"CacheDirectory=whois_cache",
 		"LogsDirectory=intrusion",
