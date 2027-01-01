@@ -3,9 +3,11 @@
 #
 # Uses `iptables -C` (check) before `iptables -I` (insert) to make the
 # operation idempotent.  All arguments are forwarded verbatim; only the
-# leading -I / -A flag is replaced with -C for the check.
+# leading -I / -A flag is replaced with -C for the check, and the rule number
+# of -I <chain> <rulenum> is left out because -C does not accept one.
 #
-# Usage: iptables-ensure.sh [-t table] -I|-A <chain> [rule-spec...]
+# Usage: iptables-ensure.sh [-t table] -I <chain> [rulenum] [rule-spec...]
+#        iptables-ensure.sh [-t table] -A <chain> [rule-spec...]
 #
 # Examples:
 #   iptables-ensure.sh -I INPUT -p tcp -m multiport --dports 80,443 \
@@ -20,10 +22,18 @@ args=("$@")
 check_args=()
 replaced=0
 
-for arg in "${args[@]}"; do
+rulenum_pos=-1
+
+for i in "${!args[@]}"; do
+    arg="${args[$i]}"
     if [[ "$replaced" -eq 0 && ( "$arg" == "-I" || "$arg" == "-A" ) ]]; then
         check_args+=("-C")
         replaced=1
+        if [[ "$arg" == "-I" ]]; then
+            rulenum_pos=$((i + 2))
+        fi
+    elif [[ "$i" -eq "$rulenum_pos" && "$arg" =~ ^[0-9]+$ ]]; then
+        continue
     else
         check_args+=("$arg")
     fi
